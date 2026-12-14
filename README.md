@@ -26,6 +26,19 @@ Why:
 - **No Puppeteer object graph:** the server sends raw CDP messages through `chromiumoxide`. It does not keep a JS mirror of every frame, request and handle.
 - **Capped buffers:** each tab keeps at most 10,000 console messages and 1,000 requests, plus requests from the last 3 navigations. Long text is cut and marked with `…`. A closed tab's buffers are freed.
 
+### What Rust itself adds
+
+Some of the gain is design (raw CDP, capped buffers), which a leaner Node server could also copy. These parts come from the language:
+
+- **Memory freed at once, no GC.** Ownership frees a value when its owner goes out of scope. A closed tab's buffers drop immediately; in Node they wait for the garbage collector, and the heap rarely shrinks back. No GC also means no pauses and no heap headroom.
+- **Compact data.** A console entry is a struct holding `Box<str>` (pointer and length). It is not a JS object with hidden classes, property maps and UTF-16 strings. 10,000 entries cost about their text size.
+- **Cheap concurrency.** Each tab's event listener is a tokio task of a few KB. Parallel tool calls on different pages run on a multi-threaded runtime. Node runs every call on one event loop.
+- **Data races caught at compile time.** Shared state (`Arc<Mutex<…>>` for selection, uids and page ids) must be locked before use. The compiler refuses code that shares mutable state across tasks without one. That made the parallel `pageId` support safe to add.
+- **Per-call context without plumbing.** A `tokio::task_local!` carries the call's `pageId` through every helper, so concurrent calls never see each other's page.
+- **Errors as values.** Every CDP call returns `Result`, and `?` passes failures up with context. A failed call becomes an MCP error (`isError`), not an unhandled promise rejection or a hang.
+- **Typed tool arguments.** `serde` and `schemars` derive the argument parsing and the JSON Schema from one struct, so a wrong field type is rejected before any code runs.
+- **One static binary.** About 6 MB resident at start, instant startup, no `node_modules`, and no version drift from `npx`.
+
 ### Behaviour
 
 | | Node `chrome-devtools-mcp` | Rust `browser-mcp` |
